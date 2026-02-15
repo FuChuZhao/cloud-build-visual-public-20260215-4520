@@ -1,0 +1,90 @@
+name: cloud-build
+
+run-name: cloud-build/${{ inputs.source_ref }}#${{ inputs.trace_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_repo:
+        description: "Private source repository (owner/repo)"
+        required: true
+        type: string
+      source_ref:
+        description: "Source git ref or commit"
+        required: true
+        type: string
+      artifact_name:
+        description: "Uploaded artifact name"
+        required: true
+        default: "build-output"
+        type: string
+      artifact_path:
+        description: "Artifact directory inside source checkout"
+        required: true
+        default: "out/artifacts"
+        type: string
+      build_script:
+        description: "Build entry script path in source repo"
+        required: true
+        default: "tool/ci/build.sh"
+        type: string
+      trace_id:
+        description: "Dispatch correlation id for local script"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup SSH agent
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SOURCE_REPO_SSH_KEY }}
+
+      - name: Trust GitHub host key
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          ssh-keyscan -t rsa,ecdsa,ed25519 github.com >> ~/.ssh/known_hosts
+
+      - name: Clone private source repo at ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p source
+          cd source
+          git init -q
+          git remote add origin "git@github.com:${{ inputs.source_repo }}.git"
+          git fetch --depth 1 origin "${{ inputs.source_ref }}"
+          git checkout -q FETCH_HEAD
+
+      - name: Run private build script
+        shell: bash
+        env:
+          ARTIFACT_DIR: ${{ inputs.artifact_path }}
+        run: |
+          set -euo pipefail
+          cd source
+          if [ ! -f "${{ inputs.build_script }}" ]; then
+            echo "build script missing: ${{ inputs.build_script }}" >&2
+            exit 1
+          fi
+          bash "${{ inputs.build_script }}"
+          if [ ! -d "${{ inputs.artifact_path }}" ]; then
+            echo "artifact path missing: ${{ inputs.artifact_path }}" >&2
+            exit 1
+          fi
+
+      - name: Upload artifact (short retention)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: source/${{ inputs.artifact_path }}
+          if-no-files-found: error
+          retention-days: 1
